@@ -1,0 +1,35 @@
+:root { color-scheme: light dark; font: 12px -apple-system, BlinkMacSystemFont, sans-serif; --line: #80808040; --secondary: light-dark(#535962,#b4bac4); background: light-dark(#fafafa,#1e2024); }
+* { box-sizing: border-box; }
+body { margin: 0; overflow: hidden; }
+main { display: flex; flex-direction: column; height: 100vh; }
+header, article>div, footer, aside { display:flex; align-items:center; gap:8px; }
+header, aside { padding:9px 12px; border-bottom:1px solid var(--line); }
+header { justify-content:space-between; min-height:44px; }
+.heading { min-width:0; display:flex; align-items:baseline; gap:9px; }
+header strong { font-size:15px; }
+strong { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+span, p, summary { color:var(--secondary); }
+span { font-size:11px; white-space:nowrap; }
+section { overflow:auto; }
+article { padding:6px 10px; border-bottom:1px solid var(--line); }
+.item-head { margin-bottom:4px; }
+.item-head strong { font-size:12px; }
+details { margin:0 0 6px; }
+summary { cursor:pointer; font-size:11px; line-height:1.3; }
+h2 { font-size:12px; margin:0; padding:10px; border-bottom:1px solid var(--line); }
+p { line-height:1.4; margin:5px 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.recap { color:inherit; }
+time { font-size:11px; color:var(--secondary); margin-right:4px; }
+textarea, button, select { font:inherit; color:inherit; border:1px solid var(--line); border-radius:6px; background:light-dark(white,#292c31); padding:5px 8px; }
+textarea { display:block; padding:6px 8px; width:100%; resize:none; overflow:hidden; line-height:1.4; min-height:32px; font-size:12px; }
+textarea:focus { outline:2px solid #4587ed; }
+button, select { padding:3px 7px; }
+footer { margin-top:6px; justify-content:flex-end; }
+select { min-width:0; max-width:136px; margin-right:auto; text-overflow:ellipsis; }
+button { cursor:pointer; white-space:pre; }
+button:hover { filter:brightness(.92); }
+button:disabled { opacity:.6; cursor:default; }
+.send { background:#2365cd; color:white; }
+aside { color:light-dark(#a33129,#ffaba0); justify-content:space-between; }
+aside span { white-space:normal; overflow-wrap:anywhere; }
+.empty { text-align:center; margin-top:48px; }

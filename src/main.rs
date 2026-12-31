@@ -1,0 +1,111 @@
+mod continuations;
+mod generate;
+mod mesh;
+
+use serde_json::{Value, json};
+use std::{sync::mpsc, thread};
+use tao::{
+    dpi::{LogicalPosition, LogicalSize},
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder},
+    platform::macos::{ActivationPolicy, EventLoopExtMacOS},
+    window::WindowBuilder,
+};
+use wry::WebViewBuilder;
+
+fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--usage") {
+        println!("{}", continuations::Continuations::usage()?);
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("--list") {
+        println!("{}", mesh::handle(json!({"type":"list"}))?);
+        return Ok(());
+    }
+    let mut events = EventLoopBuilder::<Value>::with_user_event().build();
+    events.set_activation_policy(ActivationPolicy::Accessory);
+    events.set_activate_ignoring_other_apps(false);
+    let mut builder = WindowBuilder::new()
+        .with_title("Redrive")
+        .with_inner_size(LogicalSize::new(380., 560.))
+        .with_min_inner_size(LogicalSize::new(340., 260.))
+        .with_always_on_top(true)
+        .with_visible_on_all_workspaces(true)
+        .with_focused(false);
+    if let Some(screen) = events.primary_monitor() {
+        let scale = screen.scale_factor();
+        let origin = screen.position().to_logical::<f64>(scale);
+        let size = screen.size().to_logical::<f64>(scale);
+        builder = builder.with_position(LogicalPosition::new(
+            origin.x + size.width - 400.,
+            origin.y + 54.,
+        ));
+    }
+    let window = builder.build(&events)?;
+    let proxy = events.create_proxy();
+    let (tx, rx) = mpsc::channel::<Value>();
+    // Keep database and socket I/O off the window thread. Serialize sends.
+    thread::spawn(move || {
+        let mut continuations = continuations::Continuations::open();
+        for mut request in rx {
+            let kind = request["type"].clone();
+            let deepen = (kind == "deepen").then(|| request["id"].take());
+            let mut response = mesh::handle(request)
+                .unwrap_or_else(|e| json!({"error":format!("{e:#}"),"requestType":kind}));
+            if let Some(items) = response.get_mut("items").and_then(Value::as_array_mut) {
+                let updated = match &mut continuations {
+                    Ok(queue) => queue.update(items, deepen.as_ref().and_then(Value::as_str)),
+                    Err(e) => Err(anyhow::anyhow!("{e}")),
+                };
+                for item in items {
+                    if updated.is_err() {
+                        item["state"] = json!("error");
+                    }
+                }
+            }
+            if proxy.send_event(response).is_err() {
+                break;
+            }
+        }
+    });
+    let html = concat!(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>",
+        "<meta http-equiv=Content-Security-Policy content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">",
+        "<style>",
+        include_str!("../dist/app.css"),
+        "</style><div id=root></div><script>",
+        include_str!("../dist/app.js"),
+        "</script>"
+    );
+    let webview = WebViewBuilder::new()
+        .with_html(html.replacen(
+            "</script>",
+            "<\\/script>",
+            html.matches("</script>").count() - 1,
+        ))
+        .with_focused(false)
+        .with_accept_first_mouse(true)
+        .with_navigation_handler(|url| url == "about:blank")
+        .with_ipc_handler(move |message| {
+            if let Ok(request) = serde_json::from_str(message.body()) {
+                let _ = tx.send(request);
+            }
+        })
+        .build(&window)?;
+    events.run(move |event, _, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => *flow = ControlFlow::Exit,
+            Event::UserEvent(response) => {
+                if let Err(error) = webview.evaluate_script(&format!("window.redrive({response})"))
+                {
+                    eprintln!("{error}");
+                }
+            }
+            _ => {}
+        }
+    });
+}

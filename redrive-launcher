@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+APP="$HOME/Applications/Redrive.app"
+EXECUTABLE="$APP/Contents/MacOS/redrive"
+
+if [ "$#" -eq 0 ]; then
+    exec /usr/bin/open -g "$APP"
+fi
+exec "$EXECUTABLE" "$@"
