@@ -72,13 +72,15 @@ fn roster(home: &Path) -> Result<(Value, BufReader<UnixStream>)> {
     Ok((roster, reader))
 }
 
-fn latest(path: &Path) -> Result<Option<(String, String, Value)>> {
+fn latest(path: &Path) -> Result<Option<(String, String, Value, Option<u64>)>> {
     use std::os::unix::fs::FileExt;
     let file = fs::File::open(path)?;
     let mut end = file.metadata()?.len();
     // Only the tail matters. Never load an entire tool-heavy session on each refresh.
     let mut block = [0u8; 16384];
     let mut suffix = Vec::new();
+    let mut uncached = 0;
+    let mut metered = false;
     while end > 0 {
         let n = end.min(block.len() as u64) as usize;
         end -= n as u64;
@@ -101,10 +103,17 @@ fn latest(path: &Path) -> Result<Option<(String, String, Value)>> {
             }
             let entry: Value = serde_json::from_slice(line)?;
             suffix.clear();
-            if matches!(
-                entry.get("type").and_then(Value::as_str),
-                Some("model_usage" | "session_info")
-            ) {
+            if entry.get("type").and_then(Value::as_str) == Some("model_usage") {
+                if entry.get("purpose").and_then(Value::as_str) == Some("composer-prediction") {
+                    let usage = entry.get("usage").unwrap_or(&Value::Null);
+                    metered |=
+                        usage["input"].as_u64().is_some() || usage["cacheWrite"].as_u64().is_some();
+                    uncached += usage["input"].as_u64().unwrap_or_default()
+                        + usage["cacheWrite"].as_u64().unwrap_or_default();
+                }
+                continue;
+            }
+            if entry.get("type").and_then(Value::as_str) == Some("session_info") {
                 continue;
             }
             match entry["customType"].as_str() {
@@ -132,7 +141,12 @@ fn latest(path: &Path) -> Result<Option<(String, String, Value)>> {
                     .filter_map(|c| c.get("text").and_then(Value::as_str))
                     .collect::<Vec<_>>()
                     .join("\n\n");
-                return Ok(Some((id, summary, entry["timestamp"].clone())));
+                return Ok(Some((
+                    id,
+                    summary,
+                    entry["timestamp"].clone(),
+                    metered.then_some(uncached),
+                )));
             }
             return Ok(None);
         }
@@ -153,6 +167,11 @@ fn session(db: &Connection, peer: &Value) -> Result<Value> {
         Some(x) if !x.is_empty() => x,
         _ => return Ok(row),
     };
+    if let Ok(modified) = fs::metadata(path).and_then(|m| m.modified())
+        && let Ok(age) = modified.duration_since(std::time::UNIX_EPOCH)
+    {
+        row["activityAt"] = json!(age.as_secs());
+    }
     let sid = match peer.get("sessionId").and_then(Value::as_str) {
         Some(x) if !x.is_empty() => x,
         _ => return Ok(row),
@@ -164,7 +183,7 @@ fn session(db: &Connection, peer: &Value) -> Result<Value> {
         row["status"] = peer["status"].clone();
         return Ok(row);
     }
-    let (turn, summary, replied_at) = match latest(Path::new(path)) {
+    let (turn, summary, replied_at, uncached_tokens) = match latest(Path::new(path)) {
         Ok(Some(last)) => last,
         Ok(None) => {
             row["status"] = json!("No finished reply");
@@ -177,6 +196,10 @@ fn session(db: &Connection, peer: &Value) -> Result<Value> {
     };
     row["summary"] = Value::String(summary);
     row["repliedAt"] = replied_at;
+    if let Some(tokens) = uncached_tokens {
+        row["uncachedTokens"] = json!(tokens);
+    }
+
     let mut stmt = db.prepare("SELECT id,text,offer_id FROM composer_prediction_offers LEFT JOIN composer_prediction_accepts ON offer_id=id WHERE session_id=?1 AND turn_id=?2 AND session_path=?3 ORDER BY id")?;
     let rows = stmt
         .query_map(params![sid, turn, path], |r| {
@@ -396,6 +419,22 @@ mod tests {
         add_recap(&db, &mut missing).unwrap();
         assert!(missing.get("recap").is_none());
     }
+    #[test]
+    fn reads_only_composer_usage_for_latest_turn() {
+        let path = env::temp_dir().join(format!("redrive-usage-{}.jsonl", std::process::id()));
+        fs::write(&path, concat!(
+            "{\"type\":\"model_usage\",\"purpose\":\"composer-prediction\",\"usage\":{\"input\":1200,\"cacheWrite\":20}}\n",
+            "{\"id\":\"old\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[]}}\n",
+            "{\"type\":\"model_usage\",\"purpose\":\"recap\",\"usage\":{\"input\":4000,\"cacheWrite\":500}}\n",
+            "{\"id\":\"new\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[]}}\n",
+            "{\"type\":\"model_usage\",\"purpose\":\"composer-prediction\",\"usage\":{\"input\":700,\"cacheWrite\":200}}\n"
+        )).unwrap();
+        let latest = latest(&path).unwrap().unwrap();
+        assert_eq!(latest.0, "new");
+        assert_eq!(latest.3, Some(900));
+        fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn keeps_full_reply_when_prediction_is_unavailable() {
         let (db, path, peer) = fixture();

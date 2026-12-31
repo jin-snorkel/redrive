@@ -19,6 +19,14 @@ function Reply({value, ...props}) {
   return <textarea ref={ref} rows={1} value={value} {...props}/>;
 }
 
+function Activity({item}) {
+  const date = item.activityAt ? new Date(item.activityAt * 1000) : new Date(item.repliedAt ?? NaN);
+  if (!Number.isFinite(date.getTime())) return null;
+  const seconds = Math.max(0, Math.floor((Date.now() - date) / 1000));
+  const [scale, unit] = seconds < 60 ? [1,'s'] : seconds < 3600 ? [60,'m'] : seconds < 86400 ? [3600,'h'] : [86400,'d'];
+  return <time dateTime={date.toISOString()} title={`Last activity: ${date.toLocaleString()}`}>{Math.floor(seconds / scale)}{unit} ago</time>;
+}
+
 function Recap({item}) {
   if (!item.recap) return null;
   const date = new Date(item.recapAt * 1000);
@@ -75,6 +83,20 @@ function App() {
   function choose(item, value) {
     setDrafts(old => ({...old, [item.id]: value}));
   }
+  function replyKey(e, item) {
+    if (e.nativeEvent.isComposing || e.altKey || e.ctrlKey) return;
+    if (e.key === 'Enter' && e.metaKey && !e.shiftKey) {
+      e.preventDefault();
+      if (!e.repeat) send(item);
+    } else if (e.key === 'Tab' && !e.metaKey) {
+      const fields = [...e.currentTarget.closest('section').querySelectorAll('textarea:enabled')];
+      const next = fields[fields.indexOf(e.currentTarget) + (e.shiftKey ? -1 : 1)];
+      if (next) {
+        e.preventDefault();
+        next.focus();
+      }
+    }
+  }
   function send(item) {
     if (!item || pending.current || !text(item).trim()) return;
     pending.current = item.id;
@@ -100,10 +122,10 @@ function App() {
       const value = text(item);
       const status = item.hasExtension ? {pending:'Deepening…',skip:'OMP',error:'Generation failed',ready:''}[item.state] : 'Peer';
       return <article key={item.id}>
-        <div className="item-head"><strong title={item.title}>{item.title}</strong><span>{status && `${status} · `}PID {item.pid}</span></div>
+        <div className="item-head"><strong title={item.title}>{item.title}</strong><Activity item={item}/><span>{status && `${status} · `}PID {item.pid}</span></div>
         <Recap item={item}/>
         <details><summary>Last reply</summary><p>{item.summary}</p></details>
-        <Reply aria-label={`Reply to ${item.title}`} value={value} disabled={sending===item.id} onFocus={()=>choose(item,value)} onChange={e=>choose(item,e.target.value)}/>
+        <Reply aria-label={`Reply to ${item.title}`} value={value} disabled={sending===item.id} onFocus={()=>choose(item,value)} onChange={e=>choose(item,e.target.value)} onKeyDown={e=>replyKey(e,item)}/>
         <footer>
           {(choices.length > 1 || continuation) && <select aria-label="Suggestions" value={value === continuation || choices.includes(value) ? value : ''} onChange={e=>choose(item,e.target.value)}>
             <option value="" disabled>Edited</option>
@@ -112,13 +134,13 @@ function App() {
           </select>}
           {item.state === 'manual' && <button disabled={!!sending} onClick={()=>post({type:'deepen', id:item.id})}>Deepen</button>}
           <button disabled={sending===item.id} onClick={()=>dismiss(item.id)}>Dismiss</button>
-          <button className="send" disabled={!!sending || !value.trim()} onClick={()=>send(item)}>{sending===item.id ? 'Sending…' : `Send${index<9 ? ` ⌘${index+1}` : ''}`}</button>
+          <button className="send" title="Send focused reply with ⌘Enter" disabled={!!sending || !value.trim()} onClick={()=>send(item)}>{sending===item.id ? 'Sending…' : `Send${index<9 ? ` ⌘${index+1}` : ''}`}</button>
         </footer>
       </article>;
     })}
     {other.length > 0 && <h2>Other open sessions ({other.length})</h2>}
     {other.map(item => <article key={`${item.pid}:${item.session}`}>
-      <div className="item-head"><strong title={item.title}>{item.title}</strong><span>{hidden[item.id] || item.status} · {item.pid}</span></div>
+      <div className="item-head"><strong title={item.title}>{item.title}</strong><Activity item={item}/><span>{hidden[item.id] || item.status} · {item.pid}</span></div>
       <Recap item={item}/>
       {item.summary && <details><summary>Last reply</summary><p>{item.summary}</p></details>}
       {hidden[item.id] === 'Dismissed' && <button onClick={()=>dismiss(item.id, null)}>Restore</button>}

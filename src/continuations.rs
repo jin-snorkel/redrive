@@ -143,6 +143,14 @@ impl Continuations {
                     self.requested.insert(id.to_owned());
                 }
                 if !self.requested.contains(id)
+                    && item["uncachedTokens"]
+                        .as_u64()
+                        .is_some_and(|tokens| tokens >= 900)
+                {
+                    item["state"] = json!("manual");
+                    continue;
+                }
+                if !self.requested.contains(id)
                     && !self.db.query_row(
                         "SELECT coalesce(julianday(?1) > julianday('now', '-5 minutes'), 0)",
                         [item["repliedAt"].as_str()],
@@ -208,6 +216,41 @@ mod tests {
                 .query_row("SELECT turn FROM drafts", [], |r| r.get::<_, String>(0))
                 .unwrap(),
             "omp:sid:old"
+        );
+    }
+
+    #[test]
+    fn expensive_replies_require_manual_deepen_but_allow_override() {
+        let mut queue = Continuations::new(Connection::open_in_memory().unwrap(), |_| {
+            Ok(json!({"state":"skip"}))
+        })
+        .unwrap();
+        let replied_at: String = queue
+            .db
+            .query_row("SELECT datetime('now')", [], |r| r.get(0))
+            .unwrap();
+        let mut items = [
+            json!({"id":"8:sid:exp","hasExtension":true,"repliedAt":replied_at,"uncachedTokens":900}),
+            json!({"id":"8:sid:cheap","hasExtension":true,"repliedAt":replied_at,"uncachedTokens":899}),
+            json!({"id":"8:sid:unknown","hasExtension":true,"repliedAt":replied_at}),
+        ];
+        queue.update(&mut items, None).unwrap();
+        assert_eq!(items[0]["state"], "manual");
+        assert_eq!(items[1]["state"], "pending");
+        assert_eq!(items[2]["state"], "pending");
+
+        let mut manual = Continuations::new(Connection::open_in_memory().unwrap(), |_| {
+            Ok(json!({"state":"skip"}))
+        })
+        .unwrap();
+        manual.update(&mut items[..1], Some("8:sid:exp")).unwrap();
+        assert_eq!(items[0]["state"], "pending");
+        assert_eq!(
+            manual
+                .db
+                .query_row("SELECT turn FROM drafts", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "omp:sid:exp"
         );
     }
 

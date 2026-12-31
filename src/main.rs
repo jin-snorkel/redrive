@@ -2,6 +2,7 @@ mod continuations;
 mod generate;
 mod mesh;
 
+use muda::{Menu, PredefinedMenuItem, Submenu};
 use serde_json::{Value, json};
 use std::{sync::mpsc, thread};
 use tao::{
@@ -25,6 +26,21 @@ fn main() -> anyhow::Result<()> {
     let mut events = EventLoopBuilder::<Value>::with_user_event().build();
     events.set_activation_policy(ActivationPolicy::Accessory);
     events.set_activate_ignoring_other_apps(false);
+    let menu = Menu::new();
+    let app = Submenu::new("Redrive", true);
+    app.append(&PredefinedMenuItem::quit(None))?;
+    let edit = Submenu::new("Edit", true);
+    edit.append_items(&[
+        &PredefinedMenuItem::undo(None),
+        &PredefinedMenuItem::redo(None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::cut(None),
+        &PredefinedMenuItem::copy(None),
+        &PredefinedMenuItem::paste(None),
+        &PredefinedMenuItem::select_all(None),
+    ])?;
+    menu.append_items(&[&app, &edit])?;
+    menu.init_for_nsapp();
     let mut builder = WindowBuilder::new()
         .with_title("Redrive")
         .with_inner_size(LogicalSize::new(380., 560.))
